@@ -110,19 +110,68 @@ def fetch(url):
     with urllib.request.urlopen(req, timeout=60) as r:
         return r.read()
 
-def send(chat, text):
+FX_HOSTS = {
+    "x.com": "fixupx.com",
+    "www.x.com": "fixupx.com",
+    "twitter.com": "fxtwitter.com",
+    "www.twitter.com": "fxtwitter.com",
+}
+TRACKING_PARAMS = {"s", "t"}
+
+def fxembed_url(url):
+    """Return an FxEmbed preview URL for X/Twitter status links, or None."""
+    try:
+        p = urllib.parse.urlparse((url or "").strip())
+    except Exception:
+        return None
+    if p.scheme not in ("http", "https"):
+        return None
+    new_host = FX_HOSTS.get((p.hostname or "").lower())
+    if not new_host or not re.search(r"/status/\d+", p.path):
+        return None
+    q = [(k, v) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+         if k.lower() not in TRACKING_PARAMS]
+    return urllib.parse.urlunparse((
+        "https", new_host, p.path, "", urllib.parse.urlencode(q), ""
+    ))
+
+def format_post(acct, title, link, max_len=4096):
+    fx = fxembed_url(link)
+    header = f"@{acct}"
+    footer = f"{fx}\nOriginal: {link}" if fx else link
+    budget = max(0, max_len - len(header) - len(footer) - 2)
+    clean_title = (title or "").strip()
+    if len(clean_title) > budget:
+        clean_title = (clean_title[:max(0, budget - 1)].rstrip() + "…") if budget > 0 else ""
+    parts = [p for p in (header, clean_title, footer) if p]
+    return "\n".join(parts)[:max_len], fx
+
+def _send_payload(chat, text, preview_url=None, legacy_preview=False):
     # chat may be "chat_id" or "chat_id:thread_id" (Telegram topic in a forum group)
     parts = str(chat).split(":")
     payload = {
         "chat_id": parts[0], "text": text,
-        "disable_web_page_preview": "false",
     }
+    if legacy_preview:
+        payload["disable_web_page_preview"] = "false"
+    else:
+        preview_opts = {"is_disabled": False}
+        if preview_url:
+            preview_opts["url"] = preview_url
+        payload["link_preview_options"] = json.dumps(preview_opts)
     if len(parts) > 1 and parts[1]:
         payload["message_thread_id"] = parts[1]
     data = urllib.parse.urlencode(payload).encode()
     req = urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/sendMessage", data=data)
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read())
+
+def send(chat, text, preview_url=None):
+    try:
+        return _send_payload(chat, text, preview_url=preview_url)
+    except Exception as e:
+        print(f"link_preview_options send failed ({e}); retrying with legacy preview payload", flush=True)
+        return _send_payload(chat, text, legacy_preview=True)
 
 # --- State -------------------------------------------------------------
 def norm_state(raw):
@@ -203,10 +252,10 @@ def poll_once(state):
             if slip_text and is_betslip(slip_text):
                 print(f"[{acct}] skipped bet slip (OCR) {it['id']}", flush=True)
                 continue
-            text = f"@{acct}\n{it['title']}\n{it['link']}".strip()
+            text, fx = format_post(acct, it["title"], it["link"])
             for chat in CHATS:
                 try:
-                    send(chat, text[:4096])
+                    send(chat, text, preview_url=fx)
                 except Exception as e:
                     print(f"[{acct}] send to {chat} failed: {e}", flush=True)
             print(f"[{acct}] posted {it['id']}", flush=True)
