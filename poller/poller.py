@@ -278,26 +278,35 @@ def poll_once(state):
             print(f"[{acct}] state migrated, re-seeded at {feed_ids[0]} (no flood)", flush=True); continue
         seen = set(entry["seen"])
         new = [it for it in items if it["id"] not in seen]
+        handled_ids = []
         for it in reversed(new):  # oldest new first
             if is_ad(it["title"]) or is_ad(it.get("desc", "")) or is_ad(it["link"]):
                 print(f"[{acct}] skipped paid partnership {it['id']}", flush=True)
+                handled_ids.append(it["id"])
                 continue
             slip_text = ocr_images(it)
             if slip_text and is_betslip(slip_text):
                 print(f"[{acct}] skipped bet slip (OCR) {it['id']}", flush=True)
+                handled_ids.append(it["id"])
                 continue
             text, fx = format_post(acct, it["title"], it["link"])
+            delivered = True
             for chat in CHATS:
                 try:
                     send(chat, text, preview_url=fx)
                 except Exception as e:
+                    delivered = False
                     print(f"[{acct}] send to {chat} failed: {e}", flush=True)
-            print(f"[{acct}] posted {it['id']}", flush=True)
-        # Everything in the current feed has now been considered: record all
-        # of it as seen (posted, ad-skipped, or already known) so none of it
-        # can ever be posted again.
-        entry["seen"] = list(dict.fromkeys(entry["seen"] + feed_ids))[-MAX_SEEN:]
-        entry["last"] = feed_ids[0]
+            if delivered:
+                handled_ids.append(it["id"])
+                print(f"[{acct}] posted {it['id']}", flush=True)
+            else:
+                print(f"[{acct}] will retry {it['id']} next run", flush=True)
+        # Only mark items seen once they were posted or intentionally
+        # skipped. Send failures stay unseen so the next run retries them.
+        entry["seen"] = list(dict.fromkeys(entry["seen"] + handled_ids))[-MAX_SEEN:]
+        if handled_ids:
+            entry["last"] = handled_ids[-1]
         save_state(state)
 
 def main():
