@@ -171,7 +171,9 @@ def format_post(acct, title, link, max_len=4096):
     fx = fxembed_url(link)
     header = f"@{acct}"
     stats = fxembed_stats(link) if fx else ""
-    footer = fx or link
+    # Show the original X link in the message text, but tell Telegram to
+    # preview the FxEmbed URL so the rich content/stats render.
+    footer = link
     fixed = [header, stats, footer]
     budget = max(0, max_len - sum(len(x) for x in fixed if x) - 3)
     clean_title = (title or "").strip()
