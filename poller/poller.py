@@ -135,15 +135,49 @@ def fxembed_url(url):
         "https", new_host, p.path, "", urllib.parse.urlencode(q), ""
     ))
 
+def fxembed_stats(link):
+    """Fetch Discord-style engagement stats from FxEmbed; fail open."""
+    m = re.search(r"/status/(\d+)", link or "")
+    if not m or not fxembed_url(link):
+        return ""
+    try:
+        req = urllib.request.Request(
+            f"https://api.fxtwitter.com/2/status/{m.group(1)}",
+            headers={"User-Agent": "x-feeds-poller/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read())
+        if data.get("code") != 200:
+            return ""
+        st = data.get("status") or {}
+        def n(key):
+            v = st.get(key)
+            return f"{v:,}" if isinstance(v, int) else None
+        bits = []
+        if n("replies") is not None:
+            bits.append(f"💬 {n('replies')}")
+        if n("reposts") is not None:
+            bits.append(f"🔁 {n('reposts')}")
+        if n("likes") is not None:
+            bits.append(f"❤️ {n('likes')}")
+        if n("views") is not None:
+            bits.append(f"👁 {n('views')}")
+        return "  ".join(bits)
+    except Exception as e:
+        print(f"FxEmbed stats fetch failed for {link}: {e}", flush=True)
+        return ""
+
 def format_post(acct, title, link, max_len=4096):
     fx = fxembed_url(link)
     header = f"@{acct}"
-    footer = f"{fx}\nOriginal: {link}" if fx else link
-    budget = max(0, max_len - len(header) - len(footer) - 2)
+    stats = fxembed_stats(link) if fx else ""
+    footer = fx or link
+    fixed = [header, stats, footer]
+    budget = max(0, max_len - sum(len(x) for x in fixed if x) - 3)
     clean_title = (title or "").strip()
     if len(clean_title) > budget:
         clean_title = (clean_title[:max(0, budget - 1)].rstrip() + "…") if budget > 0 else ""
-    parts = [p for p in (header, clean_title, footer) if p]
+    parts = [p for p in (header, clean_title, stats, footer) if p]
     return "\n".join(parts)[:max_len], fx
 
 def _send_payload(chat, text, preview_url=None, legacy_preview=False):
