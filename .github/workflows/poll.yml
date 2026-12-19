@@ -1,7 +1,7 @@
 name: x-to-telegram
 on:
   schedule:
-    - cron: "*/15 * * * *"  # Runs every 15 minutes
+    - cron: "3,13,23,33,43,53 * * * *"  # Every 10 minutes at off-peak minutes
   workflow_dispatch: {}
 permissions:
   contents: write
