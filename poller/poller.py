@@ -20,6 +20,7 @@ ACCOUNTS = [a.strip().lstrip("@") for a in os.environ["X_ACCOUNTS"].split(",") i
 POLL = int(os.environ.get("POLL_SECONDS", "300"))
 STATE_FILE = os.environ.get("STATE_FILE", "/data/state.json")
 MAX_SEEN = 300
+MAX_POST_PER_ACCOUNT = 10  # cap per run; genuine backlog drains over later runs
 
 # --- Paid-partnership / ad filter -------------------------------------
 # Phrases matched as plain substrings (case-insensitive) and hashtags
@@ -257,6 +258,10 @@ def items_for(account):
                     "imgs": imgs})
     return out  # RSSHub returns newest first
 
+def status_num(item_id):
+    m = re.search(r"/status/(\d+)", item_id or "")
+    return int(m.group(1)) if m else None
+
 def poll_once(state):
     for acct in ACCOUNTS:
         try:
@@ -279,9 +284,29 @@ def poll_once(state):
             save_state(state)
             print(f"[{acct}] state migrated, re-seeded at {feed_ids[0]} (no flood)", flush=True); continue
         seen = set(entry["seen"])
-        new = [it for it in items if it["id"] not in seen]
+        seen_nums = [n for n in (status_num(s) for s in seen) if n]
+        newest_seen = max(seen_nums) if seen_nums else 0
+        new, absorbed = [], 0
+        for it in items:
+            if it["id"] in seen:
+                continue
+            num = status_num(it["id"]) or status_num(it["link"])
+            if num and num <= newest_seen:
+                # Older than everything already handled: the feed window
+                # suddenly widened into deep history. Never post these;
+                # the guard re-absorbs them silently every run, so they
+                # are deliberately kept out of seen (which must stay recent).
+                absorbed += 1
+            else:
+                new.append(it)
+        if absorbed:
+            print(f"[{acct}] absorbed {absorbed} old item(s) without posting", flush=True)
+        new.sort(key=lambda it: status_num(it["id"]) or status_num(it["link"]) or 0)
+        if len(new) > MAX_POST_PER_ACCOUNT:
+            print(f"[{acct}] {len(new)} new items; posting oldest {MAX_POST_PER_ACCOUNT} this run, rest next run", flush=True)
+            new = new[:MAX_POST_PER_ACCOUNT]
         handled_ids = []
-        for it in reversed(new):  # oldest new first
+        for it in new:  # oldest new first
             if is_ad(it["title"]) or is_ad(it.get("desc", "")) or is_ad(it["link"]):
                 print(f"[{acct}] skipped paid partnership {it['id']}", flush=True)
                 handled_ids.append(it["id"])
@@ -302,13 +327,18 @@ def poll_once(state):
             if delivered:
                 handled_ids.append(it["id"])
                 print(f"[{acct}] posted {it['id']}", flush=True)
+                time.sleep(3)
             else:
                 print(f"[{acct}] will retry {it['id']} next run", flush=True)
         # Only mark items seen once they were posted or intentionally
         # skipped. Send failures stay unseen so the next run retries them.
         entry["seen"] = list(dict.fromkeys(entry["seen"] + handled_ids))[-MAX_SEEN:]
-        if handled_ids:
-            entry["last"] = handled_ids[-1]
+        handled_nums = [(status_num(i), i) for i in handled_ids]
+        handled_nums = [(n, i) for n, i in handled_nums if n]
+        if handled_nums:
+            top_num, top_id = max(handled_nums)
+            if top_num > newest_seen:
+                entry["last"] = top_id
         save_state(state)
 
 def main():
